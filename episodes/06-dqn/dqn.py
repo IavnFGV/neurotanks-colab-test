@@ -35,6 +35,7 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
 @dataclass(frozen=True)
 class Settings:
+    net: str = "windows"          # устройство сети, см. new_net
     moves: int = 1_000_000        # сколько ходов сыграть за всё обучение
     future: float = 0.99          # скидка: каждый следующий ход дешевле на 1% (gamma)
     step: float = 1e-4            # длина шага обучения (learning rate)
@@ -50,8 +51,20 @@ class Settings:
     curious_moves: int = 200_000  # за сколько ходов она опускается
 
 
-def new_net() -> nn.Sequential:
-    """«Окошки, малая»: 16 и 32 окошка 3×3 через клетку → 128 скрытых → 6 цен. 209 тыс. весов."""
+def new_net(kind: str = "windows") -> nn.Sequential:
+    """Лесенка сетей: вход и выход одинаковые, меняется только середина.
+
+    linear  — без скрытого слоя: шесть нейронов выпуска 1, по одному на кнопку. 127 тыс. весов
+    hidden  — 128 скрытых нейронов, как в выпусках 2–3. 2,7 млн весов: каждый нейрон смотрит на всё поле
+    windows — 16 и 32 окошка 3×3 через клетку → 128 скрытых, как в выпуске 4. 209 тыс. весов
+    """
+    inputs = int(np.prod(SHAPE))
+    if kind == "linear":
+        return nn.Sequential(nn.Flatten(), nn.Linear(inputs, BUTTONS))
+    if kind == "hidden":
+        return nn.Sequential(nn.Flatten(), nn.Linear(inputs, 128), nn.ReLU(), nn.Linear(128, BUTTONS))
+    if kind != "windows":
+        raise ValueError(f"неизвестная сеть: {kind!r}")
     return nn.Sequential(
         nn.Conv2d(SHAPE[0], 16, 3, stride=2), nn.ReLU(),
         nn.Conv2d(16, 32, 3, stride=2), nn.ReLU(),
@@ -143,7 +156,7 @@ def learn(task: Task, seed: int, settings: Settings = Settings(), report_every: 
     s = settings
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    net = new_net().to(DEVICE)
+    net = new_net(s.net).to(DEVICE)
     old = deepcopy(net)
     adam = torch.optim.Adam(net.parameters(), s.step)
     memory = Memory(s.memory)

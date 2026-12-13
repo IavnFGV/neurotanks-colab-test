@@ -28,6 +28,7 @@ CHECK, FINAL = range(200), range(10_000, 11_000)
 def main() -> None:
     parser = argparse.ArgumentParser(description="DQN на карте 01")
     parser.add_argument("--name", required=True)
+    parser.add_argument("--net", default=Settings.net, choices=("linear", "hidden", "windows"))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--moves", type=int, default=Settings.moves)
     parser.add_argument("--future", type=float, default=Settings.future)
@@ -35,7 +36,7 @@ def main() -> None:
     parser.add_argument("--every", type=int, default=50_000)
     args = parser.parse_args()
     torch.set_num_threads(args.threads)
-    settings = Settings(moves=args.moves, future=args.future)
+    settings = Settings(net=args.net, moves=args.moves, future=args.future)
     log, start = OUT / f"train_{args.name}.txt", time.time()
     log.write_text("", encoding="utf-8")
 
