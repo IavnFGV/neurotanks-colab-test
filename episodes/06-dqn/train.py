@@ -1,0 +1,58 @@
+"""Выпуск 6: обучение на настоящей карте. Печатает ход обучения, сохраняет сеть по дороге.
+
+    uv run --group rl python episodes/06-dqn/train.py --name proba --moves 1000000
+
+out/train_<имя>.txt      — раз в 50 тысяч ходов: сколько побед в 200 партиях без случайных кнопок
+out/<имя>_<ход>.pt       — веса сети в этот момент (для GIF «в начале, в середине, в конце»)
+
+Последняя строка — итоговый экзамен: 1000 партий, которых не было ни в учёбе, ни в промежуточных проверках.
+Сдаёт последняя сеть, а не лучшая по дороге: выбрать лучшую из двадцати проверок — значит приписать ей везение.
+"""
+
+from __future__ import annotations
+
+import argparse
+import time
+from pathlib import Path
+
+import torch
+from torch import nn
+
+from dqn import Settings, best_buttons, learn
+from tasks import BIG, exam
+
+OUT = Path(__file__).parent / "out"
+CHECK, FINAL = range(200), range(10_000, 11_000)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="DQN на карте 01")
+    parser.add_argument("--name", required=True)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--moves", type=int, default=Settings.moves)
+    parser.add_argument("--future", type=float, default=Settings.future)
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--every", type=int, default=50_000)
+    args = parser.parse_args()
+    torch.set_num_threads(args.threads)
+    settings = Settings(moves=args.moves, future=args.future)
+    log, start = OUT / f"train_{args.name}.txt", time.time()
+    log.write_text("", encoding="utf-8")
+
+    def put(text: str) -> None:
+        print(text, flush=True)
+        with log.open("a", encoding="utf-8") as f:
+            f.write(text + "\n")
+
+    def report(move: int, net: nn.Module, error: float) -> None:
+        torch.save(net.state_dict(), OUT / f"{args.name}_{move}.pt")
+        put(f"ход {move:>8}: {exam(best_buttons(net), BIG, CHECK)}; ошибка {error:.4f}; "
+            f"{(time.time() - start) / 60:.0f} мин")
+
+    put(f"старт {args.seed}, {settings}")
+    net = learn(BIG, args.seed, settings, args.every, report)
+    put(f"ИТОГ, {len(FINAL)} новых партий: {exam(best_buttons(net), BIG, FINAL)}")
+
+
+if __name__ == "__main__":
+    main()
