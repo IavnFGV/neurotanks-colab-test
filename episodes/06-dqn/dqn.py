@@ -121,6 +121,21 @@ class Batch:
     ended: torch.Tensor    # 1 — партия на этом кончилась, дальше ничего нет
 
 
+def unpack_bits(rows: torch.Tensor) -> torch.Tensor:
+    """Обратно к np.packbits: [пачка, байты] → [пачка, *SHAPE] из нулей и единиц. На видеокарте, если она есть.
+
+    Раньше распаковывал процессор, и в Colab это занимало больше времени, чем сама игра (bench_parts.py).
+    """
+    if rows.device.type == "cpu":
+        return torch.from_numpy(np.unpackbits(rows.numpy(), axis=1, count=int(np.prod(SHAPE)))).reshape(-1, *SHAPE)
+    return unpack_by_shifts(rows)
+
+
+def unpack_by_shifts(rows: torch.Tensor) -> torch.Tensor:
+    shifts = torch.arange(7, -1, -1, dtype=torch.uint8, device=rows.device)
+    return ((rows[:, :, None] >> shifts) & 1).flatten(1)[:, :int(np.prod(SHAPE))].reshape(-1, *SHAPE)
+
+
 class Memory:
     """Последние size ходов. Вход из нулей и единиц, поэтому храним 8 клеток в одном байте.
 
@@ -148,11 +163,10 @@ class Memory:
         i = rng.integers(min(self.count, self.size), size=batch)
 
         def unpack(rows: np.ndarray, part: int) -> torch.Tensor:
-            bits = np.unpackbits(rows, axis=1, count=int(np.prod(SHAPE)))
-            fields = bits.reshape(-1, *SHAPE)
-            if self.sheets is not None:
-                fields = np.concatenate([fields, self.sheets[part][i][:, None]], 1)
-            return torch.from_numpy(fields).to(DEVICE).float()
+            fields = unpack_bits(torch.from_numpy(rows).to(DEVICE)).float()
+            if self.sheets is None:
+                return fields
+            return torch.cat([fields, torch.from_numpy(self.sheets[part][i][:, None]).to(DEVICE).float()], 1)
 
         button, points, ended = (torch.from_numpy(a[i]).to(DEVICE) for a in (self.button, self.points, self.ended))
         return Batch(unpack(self.now[i], 0), button, points, unpack(self.then[i], 1), ended)
