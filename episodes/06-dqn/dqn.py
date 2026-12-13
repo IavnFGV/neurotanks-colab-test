@@ -85,6 +85,21 @@ def best_buttons(net: nn.Module) -> Callable[[np.ndarray], np.ndarray]:
     return lambda views: prices(net, views).argmax(1)
 
 
+def clone_buttons(clone: nn.Module, rng: np.random.Generator) -> Callable[[np.ndarray], np.ndarray]:
+    """Игрок-копия (clone.py): жмёт кнопку по вероятностям, как в выпуске 3. Самая вероятная — чаще всего «стоять»."""
+    def choose(views: np.ndarray) -> np.ndarray:
+        with torch.inference_mode():
+            chance = torch.softmax(clone(torch.from_numpy(views).to(DEVICE).float()), 1).cpu().numpy()
+        return (chance.cumsum(1) < rng.random((len(views), 1))).sum(1).clip(max=BUTTONS - 1)
+    return choose
+
+
+def start_from(net: nn.Sequential, clone: nn.Sequential) -> None:
+    """Взять у копии всё, кроме последнего слоя: её числа — про кнопки автора, а нам нужны баллы."""
+    for mine, ready in list(zip(net, clone))[:-1]:
+        mine.load_state_dict(ready.state_dict())
+
+
 @dataclass
 class Batch:
     """Пачка ходов из памяти, по строке на ход."""
@@ -151,12 +166,20 @@ def curiosity(move: int, s: Settings) -> float:
 
 
 def learn(task: Task, seed: int, settings: Settings = Settings(), report_every: int = 0,
-          report: Callable[[int, nn.Module, float], None] | None = None) -> nn.Module:
-    """Сыграть settings.moves ходов, учась по дороге. report(ход, сеть, средняя ошибка) — раз в report_every ходов."""
+          report: Callable[[int, nn.Module, float], None] | None = None,
+          clone: nn.Sequential | None = None) -> nn.Module:
+    """Сыграть settings.moves ходов, учась по дороге. report(ход, сеть, средняя ошибка) — раз в report_every ходов.
+
+    clone — начать не с нуля, а с копии автора: взять её слои и в начале учёбы жать её кнопки вместо случайных.
+    Случайных при этом всегда curious_to, а доля копии убывает так же, как без неё убывала доля случайных.
+    """
     s = settings
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     net = new_net(s.net).to(DEVICE)
+    if clone is not None:
+        start_from(net, clone)
+        by_clone = clone_buttons(clone, np.random.default_rng([seed, 1]))
     old = deepcopy(net)
     adam = torch.optim.Adam(net.parameters(), s.step)
     memory = Memory(s.memory)
@@ -168,7 +191,11 @@ def learn(task: Task, seed: int, settings: Settings = Settings(), report_every: 
 
     for move in range(s.together, s.moves + 1, s.together):
         buttons = prices(net, views).argmax(1)
-        curious = rng.random(s.together) < curiosity(move, s)
+        part = curiosity(move, s)
+        if clone is not None and part > s.curious_to:
+            buttons = np.where(rng.random(s.together) < part - s.curious_to, by_clone(views), buttons)
+            part = s.curious_to
+        curious = rng.random(s.together) < part
         buttons = np.where(curious, rng.integers(BUTTONS, size=s.together), buttons)
 
         for i, game in enumerate(games):

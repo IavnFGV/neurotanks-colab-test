@@ -18,7 +18,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from dqn import Settings, best_buttons, learn
+from dqn import DEVICE, Settings, best_buttons, learn, new_net
 from tasks import BIG, exam
 
 OUT = Path(__file__).parent / "out"
@@ -32,6 +32,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--moves", type=int, default=Settings.moves)
     parser.add_argument("--future", type=float, default=Settings.future)
+    parser.add_argument("--clone", type=Path, help="веса копии автора (clone.py): начать с них, а не с нуля")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--every", type=int, default=50_000)
     args = parser.parse_args()
@@ -50,8 +51,12 @@ def main() -> None:
         put(f"ход {move:>8}: {exam(best_buttons(net), BIG, CHECK)}; ошибка {error:.4f}; "
             f"{(time.time() - start) / 60:.0f} мин")
 
-    put(f"старт {args.seed}, {settings}")
-    net = learn(BIG, args.seed, settings, args.every, report)
+    clone = None
+    if args.clone:
+        clone = new_net().to(DEVICE)
+        clone.load_state_dict(torch.load(args.clone, map_location=DEVICE))
+    put(f"старт {args.seed}, {'с копии автора' if clone else 'с нуля'}, {settings}")
+    net = learn(BIG, args.seed, settings, args.every, report, clone)
     put(f"ИТОГ, {len(FINAL)} новых партий: {exam(best_buttons(net), BIG, FINAL)}")
 
 
