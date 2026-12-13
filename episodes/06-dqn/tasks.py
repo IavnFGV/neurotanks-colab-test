@@ -16,6 +16,7 @@ from typing import Callable
 
 import numpy as np
 
+from distances import sheet
 from neurotanks.env import CHANNELS
 from neurotanks.game import Event, Game, GameConfig, load_level
 
@@ -42,6 +43,7 @@ class Task:
     level: str
     config: GameConfig = field(default_factory=GameConfig)
     points: Points = Points()
+    distances: bool = False     # дать сети 23-й лист, distances.py
 
     def new_game(self, seed: int) -> Game:
         return Game(load_level(self.level), self.config, seed=seed)
@@ -55,11 +57,13 @@ class Task:
 
 SMALL = Task("small", STILL_ENEMY)
 BIG = Task("01")
+BIG_DISTANCES = Task("01", distances=True)
 
 
-def view(game: Game) -> np.ndarray:
-    """Что видит сеть: вход «от первого лица» из выпуска 3, нули и единицы."""
-    return observe(game, ego=True).reshape(SHAPE).astype(np.uint8)
+def view(game: Game, distances: bool = False) -> np.ndarray:
+    """Что видит сеть: вход «от первого лица» из выпуска 3, нули и единицы. С distances — ещё один лист, с числами."""
+    sheets = observe(game, ego=True).reshape(SHAPE).astype(np.uint8)
+    return np.concatenate([sheets, sheet(game, EGO_SIZE)[None]]) if distances else sheets
 
 
 def how_ended(game: Game) -> str:
@@ -95,7 +99,7 @@ def exam(choose: Callable[[np.ndarray], np.ndarray], task: Task, seeds: range, t
     waiting = iter(seeds)
     games = [task.new_game(s) for _, s in zip(range(together), waiting)]
     while games:
-        buttons = choose(np.stack([view(g) for g in games]))
+        buttons = choose(np.stack([view(g, task.distances) for g in games]))
         for game, button in zip(games, buttons.tolist()):
             events, _ = game.step(button)
             kills += events.count(Event.ENEMY_KILLED)

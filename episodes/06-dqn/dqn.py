@@ -26,6 +26,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from distances import SAME
 from tasks import BUTTONS, SHAPE, Task, view
 
 
@@ -51,13 +52,23 @@ class Settings:
     curious_moves: int = 200_000  # за сколько ходов она опускается
 
 
+class Distances(nn.Module):
+    """Последний лист: байты → числа порядка единицы, как у остальных листов. Весов нет."""
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.cat([x[:, :-1], (x[:, -1:] - SAME) / 8], 1)
+
+
 def new_net(kind: str = "windows") -> nn.Sequential:
     """Лесенка сетей: вход и выход одинаковые, меняется только середина.
 
     linear  — без скрытого слоя: шесть нейронов выпуска 1, по одному на кнопку. 127 тыс. весов
     hidden  — 128 скрытых нейронов, как в выпусках 2–3. 2,7 млн весов: каждый нейрон смотрит на всё поле
     windows — 16 и 32 окошка 3×3 через клетку → 128 скрытых, как в выпуске 4. 209 тыс. весов
+    distances — те же окошки, но листов 23: последний — расстояния до врага (distances.py). Плюс 144 веса
     """
+    if kind == "distances":
+        rest = list(new_net("windows"))[1:]
+        return nn.Sequential(Distances(), nn.Conv2d(SHAPE[0] + 1, 16, 3, stride=2), *rest)
     inputs = int(np.prod(SHAPE))
     if kind == "linear":
         return nn.Sequential(nn.Flatten(), nn.Linear(inputs, BUTTONS))
@@ -111,17 +122,24 @@ class Batch:
 
 
 class Memory:
-    """Последние size ходов. Вход из нулей и единиц, поэтому храним 8 клеток в одном байте."""
+    """Последние size ходов. Вход из нулей и единиц, поэтому храним 8 клеток в одном байте.
 
-    def __init__(self, size: int):
+    distances — есть 23-й лист, с числами: его так не сжать, храним отдельно, по байту на клетку.
+    """
+
+    def __init__(self, size: int, distances: bool = False):
         width = -(-int(np.prod(SHAPE)) // 8)
         self.now, self.then = np.zeros((size, width), np.uint8), np.zeros((size, width), np.uint8)
+        self.sheets = np.zeros((2, size, *SHAPE[1:]), np.uint8) if distances else None
         self.button = np.zeros(size, np.int64)
         self.points, self.ended = np.zeros(size, np.float32), np.zeros(size, np.float32)
         self.size, self.count = size, 0
 
     def add(self, now: np.ndarray, button: int, points: float, then: np.ndarray, ended: bool) -> None:
         i = self.count % self.size            # место кончилось — пишем поверх самых старых
+        if self.sheets is not None:
+            self.sheets[0, i], self.sheets[1, i] = now[-1], then[-1]
+            now, then = now[:-1], then[:-1]
         self.now[i], self.then[i] = np.packbits(now), np.packbits(then)
         self.button[i], self.points[i], self.ended[i] = button, points, ended
         self.count += 1
@@ -129,12 +147,15 @@ class Memory:
     def sample(self, batch: int, rng: np.random.Generator) -> Batch:
         i = rng.integers(min(self.count, self.size), size=batch)
 
-        def unpack(rows: np.ndarray) -> torch.Tensor:
+        def unpack(rows: np.ndarray, part: int) -> torch.Tensor:
             bits = np.unpackbits(rows, axis=1, count=int(np.prod(SHAPE)))
-            return torch.from_numpy(bits.reshape(-1, *SHAPE)).to(DEVICE).float()
+            fields = bits.reshape(-1, *SHAPE)
+            if self.sheets is not None:
+                fields = np.concatenate([fields, self.sheets[part][i][:, None]], 1)
+            return torch.from_numpy(fields).to(DEVICE).float()
 
         button, points, ended = (torch.from_numpy(a[i]).to(DEVICE) for a in (self.button, self.points, self.ended))
-        return Batch(unpack(self.now[i]), button, points, unpack(self.then[i]), ended)
+        return Batch(unpack(self.now[i], 0), button, points, unpack(self.then[i], 1), ended)
 
 
 def seen_prices(net: nn.Module, old: nn.Module, b: Batch, future: float) -> torch.Tensor:
@@ -182,11 +203,11 @@ def learn(task: Task, seed: int, settings: Settings = Settings(), report_every: 
         by_clone = clone_buttons(clone, np.random.default_rng([seed, 1]))
     old = deepcopy(net)
     adam = torch.optim.Adam(net.parameters(), s.step)
-    memory = Memory(s.memory)
+    memory = Memory(s.memory, task.distances)
     next_seed = 1_000_000 * (seed + 1)        # партии для учёбы; экзамены берут seed меньше миллиона
     games = [task.new_game(next_seed + i) for i in range(s.together)]
     next_seed += s.together
-    views = np.stack([view(g) for g in games])
+    views = np.stack([view(g, task.distances) for g in games])
     fixes, errors = 0, []
 
     for move in range(s.together, s.moves + 1, s.together):
@@ -200,14 +221,14 @@ def learn(task: Task, seed: int, settings: Settings = Settings(), report_every: 
 
         for i, game in enumerate(games):
             points = task.move(game, int(buttons[i]))
-            then = view(game)
+            then = view(game, task.distances)
             # «Время вышло» не запоминаем, как в выпуске 5: сеть не видит номера хода, и это не вина последнего.
             if game.outcome != "timeout":
                 memory.add(views[i], int(buttons[i]), points, then, game.done)
             if game.done:
                 game.reset(seed=next_seed)
                 next_seed += 1
-                then = view(game)
+                then = view(game, task.distances)
             views[i] = then
 
         if move >= s.warmup:
